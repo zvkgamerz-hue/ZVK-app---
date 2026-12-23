@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ZVK</string>
+    <string name="zvk_accessibility_desc">ZVK voice control for liking videos, play, pause, next video, scrolling, and screen lock.</string>
+</resources>
