@@ -24,6 +24,23 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
       - name: Build Debug APK
+        - name: Set exact ZVK app icon
+        run: |
+          SRC=$(ls -1 *.png *.jpg *.jpeg 2>/dev/null | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "ERROR: Upload your logo image to the main folder of ZVK-app--- first!"
+            exit 1
+          fi
+          rm -rf app/src/main/res/mipmap-anydpi-v26
+          rm -f app/src/main/res/drawable/ic_zvk_icon.xml
+          command -v convert >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
+          for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+            DIR="app/src/main/res/${pair%%:*}"
+            SIZE="${pair##*:}"
+            mkdir -p "$DIR"
+            convert "$SRC" -background "#020812" -alpha remove -alpha off -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher.png"
+            convert "$SRC" -background "#020812" -alpha remove -alpha off -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png"
+          done
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK
