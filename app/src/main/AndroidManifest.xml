@@ -24,9 +24,6 @@
         android:usesCleartextTraffic="true">
 
         <activity
-            android:icon="@drawable/ic_zvk_icon"
-    android:icon="@mipmap/ic_launcher"
-android:roundIcon="@mipmap/ic_launcher_round"
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
