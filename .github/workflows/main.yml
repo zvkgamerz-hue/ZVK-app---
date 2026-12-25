@@ -26,12 +26,22 @@ jobs:
 
       - name: Set exact ZVK app icon
         run: |
-          SRC=$(find . -maxdepth 2 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) ! -path "./app/*" | head -n 1)
+          SRC=$(find . -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) ! -path "./.git/*" ! -path "*/mipmap-*/*" ! -path "*/build/*" | head -n 1)
           if [ -z "$SRC" ]; then
-            echo "ERROR: Logo image not found!"
+            echo "ERROR: No logo image found anywhere in repo!"
+            find . -maxdepth 4 ! -path "./.git/*"
             exit 1
           fi
           echo "Using logo: $SRC"
+          case "$SRC" in
+            ./app/src/main/res/drawable/*)
+              BASE=$(basename "$SRC")
+              if echo "$BASE" | grep -qE '[^a-z0-9_.]'; then
+                mv "$SRC" /tmp/zvk_logo_src
+                SRC="/tmp/zvk_logo_src"
+              fi
+              ;;
+          esac
           rm -rf app/src/main/res/mipmap-anydpi-v26
           command -v convert >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
           for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
