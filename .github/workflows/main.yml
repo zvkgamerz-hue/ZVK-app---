@@ -1,38 +1,38 @@
-name: Build ZVK APK
+name: Build Android APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
           java-version: '17'
+          distribution: 'temurin'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Accept Android SDK Licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-
-      - name: Build Debug APK
-        - name: Set exact ZVK app icon
+      - name: Set exact ZVK app icon
         run: |
-          SRC=$(ls -1 *.png *.jpg *.jpeg 2>/dev/null | head -n 1)
+          SRC=$(find . -maxdepth 2 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.webp" \) ! -path "./app/*" | head -n 1)
           if [ -z "$SRC" ]; then
-            echo "ERROR: Upload your logo image to the main folder of ZVK-app--- first!"
+            echo "ERROR: Logo image not found!"
             exit 1
           fi
+          echo "Using logo: $SRC"
           rm -rf app/src/main/res/mipmap-anydpi-v26
-          rm -f app/src/main/res/drawable/ic_zvk_icon.xml
           command -v convert >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
           for pair in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
             DIR="app/src/main/res/${pair%%:*}"
@@ -41,10 +41,18 @@ jobs:
             convert "$SRC" -background "#020812" -alpha remove -alpha off -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher.png"
             convert "$SRC" -background "#020812" -alpha remove -alpha off -resize "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png"
           done
-        run: gradle assembleDebug --no-daemon
+
+      - name: Build Debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ZVK-App
+          name: ZVK-app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
