@@ -69,7 +69,7 @@ class ZvkMicService : Service() {
             if (wakeLock?.isHeld == true) return
             wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "ZVK::MicWakeLock"
+                "ALFRED::MicWakeLock"
             ).apply {
                 setReferenceCounted(false)
                 acquire(10 * 60 * 60 * 1000L)
@@ -105,10 +105,10 @@ class ZvkMicService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "ZVK Background Voice",
+                "ALFRED Background Voice",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps ZVK microphone listening in background"
+                description = "Keeps ALFRED microphone listening in background"
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)
@@ -128,7 +128,7 @@ class ZvkMicService : Service() {
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ZVK Voice Active")
+            .setContentTitle("ALFRED Voice Active")
             .setContentText("बैकग्राउंड में आपकी आवाज़ सुन रहा है")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
