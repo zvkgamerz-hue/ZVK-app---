@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ALFRED</string>
+    <string name="zvk_accessibility_desc">Allows ALFRED to perform voice actions like like, skip, scroll, and search.</string>
 </resources>
