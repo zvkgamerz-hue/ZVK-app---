@@ -9,8 +9,10 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -27,13 +29,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private val zvkUrl = "https://ais-pre-3ojxnp3eivkqx7ju4dvefy-936275000782.asia-east1.run.app"
 
+    @Volatile
+    private var isAppVisible: Boolean = true
+
+    @Volatile
+    private var keepAliveInBackground: Boolean = true
+
+    private inner class KeepAliveWebView(context: Context) : WebView(context) {
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            if (keepAliveInBackground) {
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            } else {
+                super.onWindowVisibilityChanged(visibility)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         requestNeededPermissions()
+        requestBatteryOptimizationExemption()
 
-        webView = WebView(this)
+        webView = KeepAliveWebView(this)
         setContentView(webView)
 
         val settings = webView.settings
@@ -102,11 +120,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        webView.onResume()
+    private fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
+    override fun onResume() {
+        super.onResume()
+        isAppVisible = true
+        try {
+            webView.onResume()
+            webView.resumeTimers()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onPause() {
+        isAppVisible = false
+        super.onPause()
+        if (keepAliveInBackground) {
+            try {
+                webView.onResume()
+                webView.resumeTimers()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onStop() {
+        isAppVisible = false
+        super.onStop()
+        if (keepAliveInBackground) {
+            try {
+                webView.onResume()
+                webView.resumeTimers()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (webView.canGoBack()) {
             webView.goBack()
@@ -116,6 +179,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class ZvkBridge {
+
+        @JavascriptInterface
+        fun isAppInForeground(): Boolean {
+            return isAppVisible
+        }
 
         @JavascriptInterface
         fun openAppSmart(
@@ -151,7 +219,8 @@ class MainActivity : AppCompatActivity() {
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         startActivity(i)
                         return@runOnUiThread
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                    }
                 }
 
                 // Native system app intent (real Album / Gallery, Camera, Settings)
@@ -163,7 +232,8 @@ class MainActivity : AppCompatActivity() {
                             startActivity(i)
                             return@runOnUiThread
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                    }
                 }
 
                 // Installed app launch (including OEM Gallery packages)
@@ -222,7 +292,8 @@ class MainActivity : AppCompatActivity() {
                         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -238,7 +309,8 @@ class MainActivity : AppCompatActivity() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     startActivity(intent)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -257,7 +329,8 @@ class MainActivity : AppCompatActivity() {
                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 try {
                     startActivity(intent)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -268,7 +341,8 @@ class MainActivity : AppCompatActivity() {
                     val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
                     val camId = cm.cameraIdList.firstOrNull() ?: return@runOnUiThread
                     cm.setTorchMode(camId, enable)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -289,17 +363,26 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setBackgroundMic(enabled: Boolean) {
+            keepAliveInBackground = enabled
             val svcIntent = Intent(this@MainActivity, ZvkMicService::class.java)
             if (enabled) {
+                svcIntent.action = "com.zvk.app.START_MIC"
                 val hasMic = ContextCompat.checkSelfPermission(
                     this@MainActivity,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
-                    ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+                    try {
+                        ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+                    } catch (_: Exception) {
+                    }
                 }
             } else {
-                stopService(svcIntent)
+                svcIntent.action = "com.zvk.app.STOP_MIC"
+                try {
+                    stopService(svcIntent)
+                } catch (_: Exception) {
+                }
             }
         }
     }
