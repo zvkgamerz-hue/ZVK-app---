@@ -2,14 +2,13 @@ package com.zvk.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.content.Context
+import android.content.Intent
 import android.graphics.Path
-import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -18,6 +17,8 @@ class ZvkAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         var instance: ZvkAccessibilityService? = null
+
+        fun isConnected(): Boolean = instance != null
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -27,191 +28,303 @@ class ZvkAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // हल्का और सुरक्षित रखा गया है ताकि Android/Vivo इसे क्रैश या "Not working" न करे
+    }
+
+    override fun onInterrupt() {
+        // कुछ नहीं करना ताकि सर्विस बंद न हो
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        return super.onUnbind(intent)
+    }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         instance = null
         super.onDestroy()
     }
 
-    fun runAction(action: String): Boolean {
-        return when (action) {
-            "like" -> likeCurrentVideo()
-            "play_video" -> clickByHints(listOf("play video", "play", "resume", "चलाएं")) || sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            "pause_video" -> clickByHints(listOf("pause video", "pause", "रोकें")) || sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            "next_video" -> clickByHints(listOf("next video", "next", "अगला")) || swipe(up = true) || scrollNode(forward = true)
-            "scroll_down" -> swipe(up = true) || scrollNode(forward = true)
-            "scroll_up" -> swipe(up = false) || scrollNode(forward = false)
-            "lock_screen" -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-                } else false
+    fun performSafeAction(action: String): Boolean {
+        return try {
+            when (action) {
+                "like" -> performLike()
+                "next_video", "scroll_down" -> performSwipe(up = true)
+                "scroll_up" -> performSwipe(up = false)
+                "play_video", "pause_video" -> performCenterTap()
+                else -> false
             }
-            else -> false
+        } catch (_: Throwable) {
+            false
         }
     }
 
-    fun autoSearchInApp(query: String) {
-        val q = query.trim()
-        if (q.isEmpty()) return
+    private fun performLike(): Boolean {
+        val root = try { rootInActiveWindow } catch (_: Throwable) { null }
+        if (root != null) {
+            val likeKeywords = listOf("like", "लाइक", "heart")
+            val clicked = findAndClickByDesc(root, likeKeywords)
+            if (clicked) return true
+        }
+        return performDoubleTapCenter()
+    }
 
-        var stepAttempts = 0
-        fun tryOpenSearchAndType() {
-            stepAttempts++
-            val input = findEditableNode(rootInActiveWindow)
-            if (input != null) {
-                input.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                val args = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, q)
+    private fun findAndClickByDesc(node: AccessibilityNodeInfo?, keywords: List<String>): Boolean {
+        if (node == null) return false
+        try {
+            val desc = (node.contentDescription?.toString() ?: "").lowercase()
+            val text = (node.text?.toString() ?: "").lowercase()
+            if (keywords.any { desc == it || desc.contains("like button") || desc.contains("like this") || (it == "like" && desc.startsWith("like") && !desc.contains("dislike") && !desc.contains("unlike")) || text == it }) {
+                if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
                 }
-                input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                handler.postDelayed({
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                var parent = node.parent
+                var depth = 0
+                while (parent != null && depth < 4) {
+                    if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
                     }
-                    clickByHints(listOf(q.lowercase()))
-                }, 600)
-                return
+                    parent = parent.parent
+                    depth++
+                }
             }
-
-            val tapped = clickByHints(
-                listOf("search and explore", "explore", "search", "सर्च", "खोजें"),
-                includeIds = listOf("search_tab", "action_bar_search", "search_button", "action_bar_search_edit_text", "search_bar")
-            )
-            if (!tapped && stepAttempts == 2) {
-                val dm = resources.displayMetrics
-                dispatchGesture(singleTapGesture(dm.widthPixels * 0.30f, dm.heightPixels * 0.94f), null, null)
+            for (i in 0 until node.childCount) {
+                if (findAndClickByDesc(node.getChild(i), keywords)) return true
             }
-
-            if (stepAttempts < 6) {
-                handler.postDelayed({ tryOpenSearchAndType() }, 600)
-            }
-        }
-
-        handler.postDelayed({ tryOpenSearchAndType() }, 900)
-    }
-
-    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val cls = node.className?.toString() ?: ""
-        if (node.isEditable || cls.contains("EditText", ignoreCase = true)) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findEditableNode(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun likeCurrentVideo(): Boolean {
-        if (clickLikeNode(rootInActiveWindow)) return true
-        return doubleTapCenter()
-    }
-
-    private fun clickLikeNode(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null) return false
-        val desc = (node.contentDescription?.toString() ?: "").lowercase()
-        val text = (node.text?.toString() ?: "").lowercase()
-        val id = (node.viewIdResourceName ?: "").lowercase()
-
-        val alreadyLiked = desc.contains("unlike") || desc.contains("remove like") || desc.contains("liked") || text.contains("unlike")
-        val isLikeTarget = !alreadyLiked && (
-            desc.contains("like this") || desc == "like" || desc.contains("double tap to like") ||
-            desc.contains("पसंद") || text == "like" ||
-            id.contains("like_button") || id.contains("button_like") || id.contains("reel_like") || id.contains("like_container")
-        )
-        if (isLikeTarget && clickClosestClickable(node)) return true
-        for (i in 0 until node.childCount) {
-            if (clickLikeNode(node.getChild(i))) return true
+        } catch (_: Throwable) {
+            return false
         }
         return false
     }
 
-    private fun clickByHints(hints: List<String>, includeIds: List<String> = emptyList()): Boolean {
-        return clickByHintsNode(rootInActiveWindow, hints, includeIds)
-    }
-
-    private fun clickByHintsNode(node: AccessibilityNodeInfo?, hints: List<String>, includeIds: List<String>): Boolean {
-        if (node == null) return false
-        val desc = (node.contentDescription?.toString() ?: "").lowercase()
-        val text = (node.text?.toString() ?: "").lowercase()
-        val id = (node.viewIdResourceName ?: "").lowercase()
-        if (hints.any { desc.contains(it) || text.contains(it) } || includeIds.any { id.contains(it) }) {
-            if (clickClosestClickable(node)) return true
-        }
-        for (i in 0 until node.childCount) {
-            if (clickByHintsNode(node.getChild(i), hints, includeIds)) return true
-        }
-        return false
-    }
-
-    private fun clickClosestClickable(node: AccessibilityNodeInfo): Boolean {
-        var target: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (target != null && depth < 6) {
-            if (target.isClickable) return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            target = target.parent
-            depth++
-        }
-        return false
-    }
-
-    private fun scrollNode(forward: Boolean): Boolean {
-        return performScrollOnNode(rootInActiveWindow, forward)
-    }
-
-    private fun performScrollOnNode(node: AccessibilityNodeInfo?, forward: Boolean): Boolean {
-        if (node == null) return false
-        if (node.isScrollable) {
-            val act = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            if (node.performAction(act)) return true
-        }
-        for (i in 0 until node.childCount) {
-            if (performScrollOnNode(node.getChild(i), forward)) return true
-        }
-        return false
-    }
-
-    private fun doubleTapCenter(): Boolean {
+    private fun performSwipe(up: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val dm = resources.displayMetrics
-        val x = dm.widthPixels / 2f
-        val y = dm.heightPixels * 0.45f
-        val ok = dispatchGesture(singleTapGesture(x, y), null, null)
-        handler.postDelayed({ dispatchGesture(singleTapGesture(x, y), null, null) }, 120)
-        return ok
-    }
-
-    private fun singleTapGesture(x: Float, y: Float): GestureDescription {
-        val path = Path().apply { moveTo(x, y) }
-        return GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
-            .build()
-    }
-
-    private fun swipe(up: Boolean): Boolean {
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels / 2f
+        val x = dm.widthPixels * 0.5f
         val startY = if (up) dm.heightPixels * 0.78f else dm.heightPixels * 0.25f
-        val endY = if (up) dm.heightPixels * 0.22f else dm.heightPixels * 0.78f
+        val endY = if (up) dm.heightPixels * 0.20f else dm.heightPixels * 0.80f
         val path = Path().apply {
             moveTo(x, startY)
             lineTo(x, endY)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 260))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 220))
             .build()
         return dispatchGesture(gesture, null, null)
     }
 
-    private fun sendMediaKey(keyCode: Int): Boolean {
+    private fun performCenterTap(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.5f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun performDoubleTapCenter(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * 0.5f
+        val y = dm.heightPixels * 0.48f
+        val p1 = Path().apply { moveTo(x, y) }
+        val g1 = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0, 50))
+            .build()
+        dispatchGesture(g1, null, null)
+        handler.postDelayed({
+            try {
+                val p2 = Path().apply { moveTo(x, y) }
+                val g2 = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(p2, 0, 50))
+                    .build()
+                dispatchGesture(g2, null, null)
+            } catch (_: Throwable) {}
+        }, 120)
+        return true
+    }
+
+    // WhatsApp, WhatsApp Business, Telegram, Instagram, Messenger, SMS में ऑटो मैसेज भेजने के लिए
+    fun sendAutoMessage(pkg: String, recipient: String, message: String, phone: String): Boolean {
         return try {
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            val cleanPhone = phone.filter { it.isDigit() }
+            if ((pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") && cleanPhone.length >= 10) {
+                val waNum = if (cleanPhone.length == 10) "91$cleanPhone" else cleanPhone
+                val url = "https://api.whatsapp.com/send?phone=$waNum&text=${Uri.encode(message)}"
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                scheduleAutoSendClick(attempts = 8, delayMs = 900)
+                return true
+            }
+
+            if (pkg == "com.google.android.apps.messaging" && cleanPhone.isNotEmpty()) {
+                val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleanPhone")).apply {
+                    putExtra("sms_body", message)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                scheduleAutoSendClick(attempts = 8, delayMs = 900)
+                return true
+            }
+
+            val launchIntent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            } ?: return false
+            startActivity(launchIntent)
+
+            // ऐप खुलने के बाद Search दबाकर नाम ढूँढें -> चैट खोलें -> मैसेज लिखें -> Send दबाएँ
+            handler.postDelayed({ runSearchRecipientStep(recipient, message, 0) }, 1300)
             true
-        } catch (_: Exception) { false }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun runSearchRecipientStep(recipient: String, message: String, retry: Int) {
+        try {
+            val root = rootInActiveWindow ?: run {
+                if (retry < 5) handler.postDelayed({ runSearchRecipientStep(recipient, message, retry + 1) }, 500)
+                return
+            }
+            // पहले सीधे EditText (सर्च बॉक्स) खोजें
+            var input = findFirstEditable(root)
+            if (input == null) {
+                // नहीं मिला तो Search आइकन दबाएँ
+                findAndClickByDesc(root, listOf("search", "खोजें", "dm", "direct", "messages", "मैसेज"))
+                handler.postDelayed({
+                    val r2 = try { rootInActiveWindow } catch (_: Throwable) { null }
+                    val box = findFirstEditable(r2)
+                    if (box != null) {
+                        setNodeText(box, recipient)
+                        handler.postDelayed({ clickRecipientAndSend(recipient, message, 0) }, 1100)
+                    } else if (retry < 4) {
+                        handler.postDelayed({ runSearchRecipientStep(recipient, message, retry + 1) }, 600)
+                    }
+                }, 700)
+            } else {
+                setNodeText(input, recipient)
+                handler.postDelayed({ clickRecipientAndSend(recipient, message, 0) }, 1100)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun clickRecipientAndSend(recipient: String, message: String, retry: Int) {
+        try {
+            val root = rootInActiveWindow ?: return
+            val targetLower = recipient.lowercase().trim()
+            val clicked = findAndClickTextMatch(root, targetLower)
+            if (clicked) {
+                handler.postDelayed({ typeAndSendMessage(message, 0) }, 900)
+            } else if (retry < 4) {
+                handler.postDelayed({ clickRecipientAndSend(recipient, message, retry + 1) }, 600)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun typeAndSendMessage(message: String, retry: Int) {
+        try {
+            val root = rootInActiveWindow ?: return
+            val msgBox = findMessageInput(root) ?: findLastEditable(root)
+            if (msgBox != null) {
+                setNodeText(msgBox, message)
+                handler.postDelayed({ scheduleAutoSendClick(attempts = 6, delayMs = 350) }, 350)
+            } else if (retry < 4) {
+                handler.postDelayed({ typeAndSendMessage(message, retry + 1) }, 500)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun scheduleAutoSendClick(attempts: Int, delayMs: Long) {
+        handler.postDelayed({
+            try {
+                val root = rootInActiveWindow
+                val sent = root != null && findAndClickByDesc(root, listOf("send", "भेजें", "send message"))
+                if (!sent && attempts > 1) {
+                    scheduleAutoSendClick(attempts - 1, 500)
+                }
+            } catch (_: Throwable) {
+                if (attempts > 1) scheduleAutoSendClick(attempts - 1, 500)
+            }
+        }, delayMs)
+    }
+
+    private fun setNodeText(node: AccessibilityNodeInfo, text: String) {
+        try {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Throwable) {}
+    }
+
+    private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.className?.toString()?.contains("EditText") == true) return node
+        for (i in 0 until node.childCount) {
+            val found = findFirstEditable(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findLastEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        var result: AccessibilityNodeInfo? = null
+        if (node.isEditable && node.className?.toString()?.contains("EditText") == true) {
+            result = node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findLastEditable(node.getChild(i))
+            if (found != null) result = found
+        }
+        return result
+    }
+
+    private fun findMessageInput(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable) {
+            val hint = (node.hintText?.toString() ?: "").lowercase()
+            val text = (node.text?.toString() ?: "").lowercase()
+            if (hint.contains("message") || hint.contains("मैसेज") || text.contains("message")) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findMessageInput(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findAndClickTextMatch(node: AccessibilityNodeInfo?, query: String): Boolean {
+        if (node == null || query.isEmpty()) return false
+        try {
+            val text = (node.text?.toString() ?: "").lowercase()
+            val desc = (node.contentDescription?.toString() ?: "").lowercase()
+            if ((text.contains(query) || desc.contains(query)) && node.className?.toString()?.contains("EditText") != true) {
+                if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                var parent = node.parent
+                var depth = 0
+                while (parent != null && depth < 4) {
+                    if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    parent = parent.parent
+                    depth++
+                }
+            }
+            for (i in 0 until node.childCount) {
+                if (findAndClickTextMatch(node.getChild(i), query)) return true
+            }
+        } catch (_: Throwable) {}
+        return false
     }
 }
