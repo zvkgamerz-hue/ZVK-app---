@@ -258,12 +258,15 @@ class MainActivity : AppCompatActivity() {
                     psIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(psIntent)
                 } catch (_: Exception) {
-                    val fallback = if (playStoreUrl.startsWith("http")) playStoreUrl else webUrl
-                    if (fallback.isNotBlank()) {
-                        startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(fallback))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                    try {
+                        val fallback = if (playStoreUrl.startsWith("http")) playStoreUrl else webUrl
+                        if (fallback.isNotBlank()) {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(fallback))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -280,8 +283,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun sendMessage(pkg: String, recipient: String, message: String, phone: String): Boolean {
+            val svc = ZvkAccessibilityService.instance ?: return false
+            return svc.sendAutoMessage(pkg, recipient, message, phone)
+        }
+
+        @JavascriptInterface
         fun isAccessibilityEnabled(): Boolean {
-            return ZvkAccessibilityService.instance != null
+            return ZvkAccessibilityService.isConnected()
         }
 
         @JavascriptInterface
@@ -304,7 +313,7 @@ class MainActivity : AppCompatActivity() {
                     val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                         putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
                         putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-                        putExtra(AlarmClock.EXTRA_MESSAGE, message.ifBlank { "ZVK Alarm" })
+                        putExtra(AlarmClock.EXTRA_MESSAGE, message.ifBlank { "ALFRED Alarm" })
                         putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -354,10 +363,13 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun bringToFront() {
             runOnUiThread {
-                val i = Intent(this@MainActivity, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    val i = Intent(this@MainActivity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(i)
+                } catch (_: Exception) {
                 }
-                startActivity(i)
             }
         }
 
