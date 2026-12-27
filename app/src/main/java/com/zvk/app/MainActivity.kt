@@ -6,12 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.util.Base64
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -23,11 +26,13 @@ import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private val zvkUrl = "https://ais-pre-3ojxnp3eivkqx7ju4dvefy-936275000782.asia-east1.run.app"
+    private var nativePlayer: MediaPlayer? = null
 
     @Volatile
     private var isAppVisible: Boolean = true
@@ -88,6 +93,18 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(zvkUrl)
     }
 
+    private fun notifyNativeAudioDone() {
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__alfredOnNativeAudioDone && window.__alfredOnNativeAudioDone()",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun openExternalUri(url: String): Boolean {
         return try {
             val intent = if (url.startsWith("intent:")) {
@@ -141,6 +158,10 @@ class MainActivity : AppCompatActivity() {
         try {
             webView.onResume()
             webView.resumeTimers()
+            webView.evaluateJavascript(
+                "window.__alfredOnAppResume && window.__alfredOnAppResume()",
+                null
+            )
         } catch (_: Exception) {
         }
     }
@@ -169,6 +190,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        try {
+            nativePlayer?.release()
+            nativePlayer = null
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (webView.canGoBack()) {
@@ -183,6 +213,54 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun isAppInForeground(): Boolean {
             return isAppVisible
+        }
+
+        @JavascriptInterface
+        fun playBase64Wav(base64Wav: String): Boolean {
+            return try {
+                val bytes = Base64.decode(base64Wav, Base64.DEFAULT)
+                if (bytes.isEmpty()) return false
+                runOnUiThread {
+                    var tempFile: File? = null
+                    try {
+                        nativePlayer?.release()
+                        nativePlayer = null
+                        val outFile = File(cacheDir, "alfred_reply_${System.currentTimeMillis()}.wav")
+                        tempFile = outFile
+                        outFile.writeBytes(bytes)
+                        nativePlayer = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            setDataSource(outFile.absolutePath)
+                            setOnCompletionListener { mp ->
+                                try { mp.release() } catch (_: Exception) {}
+                                try { outFile.delete() } catch (_: Exception) {}
+                                if (nativePlayer === mp) nativePlayer = null
+                                notifyNativeAudioDone()
+                            }
+                            setOnErrorListener { mp, _, _ ->
+                                try { mp.release() } catch (_: Exception) {}
+                                try { outFile.delete() } catch (_: Exception) {}
+                                if (nativePlayer === mp) nativePlayer = null
+                                notifyNativeAudioDone()
+                                true
+                            }
+                            prepare()
+                            start()
+                        }
+                    } catch (_: Exception) {
+                        try { tempFile?.delete() } catch (_: Exception) {}
+                        notifyNativeAudioDone()
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
