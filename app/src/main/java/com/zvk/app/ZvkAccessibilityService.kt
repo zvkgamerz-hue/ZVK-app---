@@ -29,7 +29,7 @@ class ZvkAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // हल्का और सुरक्षित रखा गया है ताकि Android/Vivo इसे क्रैश या "Not working" न करे
+        // हल्का और सुरक्षित ताकि Vivo/Android इसे "Not working" न करे
     }
 
     override fun onInterrupt() {
@@ -47,6 +47,8 @@ class ZvkAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    fun runAction(action: String): Boolean = performSafeAction(action)
+
     fun performSafeAction(action: String): Boolean {
         return try {
             when (action) {
@@ -54,6 +56,13 @@ class ZvkAccessibilityService : AccessibilityService() {
                 "next_video", "scroll_down" -> performSwipe(up = true)
                 "scroll_up" -> performSwipe(up = false)
                 "play_video", "pause_video" -> performCenterTap()
+                "lock_screen" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                    } else {
+                        false
+                    }
+                }
                 else -> false
             }
         } catch (_: Throwable) {
@@ -61,12 +70,62 @@ class ZvkAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun autoSearchInApp(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        handler.postDelayed({ runAutoSearchStep(clean, 0) }, 1200)
+    }
+
+    private fun runAutoSearchStep(query: String, retry: Int) {
+        try {
+            val root = rootInActiveWindow ?: run {
+                if (retry < 4) handler.postDelayed({ runAutoSearchStep(query, retry + 1) }, 500)
+                return
+            }
+            val box = findFirstEditable(root)
+            if (box != null) {
+                setNodeText(box, query)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    handler.postDelayed({
+                        try {
+                            box.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        } catch (_: Throwable) {
+                        }
+                    }, 400)
+                }
+                return
+            }
+            val tappedSearch = findAndClickByDesc(root, listOf("search", "explore", "खोजें"))
+            if (tappedSearch) {
+                handler.postDelayed({
+                    val r2 = try { rootInActiveWindow } catch (_: Throwable) { null }
+                    val b2 = findFirstEditable(r2)
+                    if (b2 != null) {
+                        setNodeText(b2, query)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            handler.postDelayed({
+                                try {
+                                    b2.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                                } catch (_: Throwable) {
+                                }
+                            }, 400)
+                        }
+                    } else if (retry < 3) {
+                        handler.postDelayed({ runAutoSearchStep(query, retry + 1) }, 600)
+                    }
+                }, 700)
+            } else if (retry < 3) {
+                handler.postDelayed({ runAutoSearchStep(query, retry + 1) }, 600)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun performLike(): Boolean {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null }
         if (root != null) {
             val likeKeywords = listOf("like", "लाइक", "heart")
-            val clicked = findAndClickByDesc(root, likeKeywords)
-            if (clicked) return true
+            if (findAndClickByDesc(root, likeKeywords)) return true
         }
         return performDoubleTapCenter()
     }
@@ -76,7 +135,15 @@ class ZvkAccessibilityService : AccessibilityService() {
         try {
             val desc = (node.contentDescription?.toString() ?: "").lowercase()
             val text = (node.text?.toString() ?: "").lowercase()
-            if (keywords.any { desc == it || desc.contains("like button") || desc.contains("like this") || (it == "like" && desc.startsWith("like") && !desc.contains("dislike") && !desc.contains("unlike")) || text == it }) {
+            val matched = keywords.any {
+                desc == it ||
+                    desc.contains("like button") ||
+                    desc.contains("like this") ||
+                    (it == "like" && desc.startsWith("like") && !desc.contains("dislike") && !desc.contains("unlike")) ||
+                    (it != "like" && desc.contains(it)) ||
+                    text == it
+            }
+            if (matched) {
                 if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     return true
                 }
@@ -144,12 +211,12 @@ class ZvkAccessibilityService : AccessibilityService() {
                     .addStroke(GestureDescription.StrokeDescription(p2, 0, 50))
                     .build()
                 dispatchGesture(g2, null, null)
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+            }
         }, 120)
         return true
     }
 
-    // WhatsApp, WhatsApp Business, Telegram, Instagram, Messenger, SMS में ऑटो मैसेज भेजने के लिए
     fun sendAutoMessage(pkg: String, recipient: String, message: String, phone: String): Boolean {
         return try {
             val cleanPhone = phone.filter { it.isDigit() }
@@ -180,7 +247,6 @@ class ZvkAccessibilityService : AccessibilityService() {
             } ?: return false
             startActivity(launchIntent)
 
-            // ऐप खुलने के बाद Search दबाकर नाम ढूँढें -> चैट खोलें -> मैसेज लिखें -> Send दबाएँ
             handler.postDelayed({ runSearchRecipientStep(recipient, message, 0) }, 1300)
             true
         } catch (_: Throwable) {
@@ -194,10 +260,8 @@ class ZvkAccessibilityService : AccessibilityService() {
                 if (retry < 5) handler.postDelayed({ runSearchRecipientStep(recipient, message, retry + 1) }, 500)
                 return
             }
-            // पहले सीधे EditText (सर्च बॉक्स) खोजें
-            var input = findFirstEditable(root)
+            val input = findFirstEditable(root)
             if (input == null) {
-                // नहीं मिला तो Search आइकन दबाएँ
                 findAndClickByDesc(root, listOf("search", "खोजें", "dm", "direct", "messages", "मैसेज"))
                 handler.postDelayed({
                     val r2 = try { rootInActiveWindow } catch (_: Throwable) { null }
@@ -213,7 +277,8 @@ class ZvkAccessibilityService : AccessibilityService() {
                 setNodeText(input, recipient)
                 handler.postDelayed({ clickRecipientAndSend(recipient, message, 0) }, 1100)
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
     }
 
     private fun clickRecipientAndSend(recipient: String, message: String, retry: Int) {
@@ -226,7 +291,8 @@ class ZvkAccessibilityService : AccessibilityService() {
             } else if (retry < 4) {
                 handler.postDelayed({ clickRecipientAndSend(recipient, message, retry + 1) }, 600)
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
     }
 
     private fun typeAndSendMessage(message: String, retry: Int) {
@@ -239,7 +305,8 @@ class ZvkAccessibilityService : AccessibilityService() {
             } else if (retry < 4) {
                 handler.postDelayed({ typeAndSendMessage(message, retry + 1) }, 500)
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
     }
 
     private fun scheduleAutoSendClick(attempts: Int, delayMs: Long) {
@@ -264,7 +331,8 @@ class ZvkAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
     }
 
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -324,7 +392,8 @@ class ZvkAccessibilityService : AccessibilityService() {
             for (i in 0 until node.childCount) {
                 if (findAndClickTextMatch(node.getChild(i), query)) return true
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
         return false
     }
 }
